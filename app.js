@@ -37,6 +37,8 @@ async function firebaseBackend() {
     set: async (path, v) => { await D.set(D.ref(db, path), v); if (/^config\/(sensors|valves)\//.test(path)) await D.set(D.ref(db, 'cmd/cfg'), { action: 'reload', ts: D.serverTimestamp() }); },
     remove: async (path) => { await D.remove(D.ref(db, path)); if (/^config\/(sensors|valves)\//.test(path)) await D.set(D.ref(db, 'cmd/cfg'), { action: 'reload', ts: D.serverTimestamp() }); },
     cmd: (zone, action, force = false) => D.set(D.ref(db, 'cmd/' + zone), { action, force, ts: D.serverTimestamp() }),
+    resetStats: (mac) => D.set(D.ref(db, 'cmd/stats'), { action: 'reset', mac, ts: D.serverTimestamp() }),
+    log: async (mac) => Object.values((await D.get(D.query(D.ref(db, 'valve_log/' + mac), D.orderByKey(), D.limitToLast(60)))).val() || {}),
   };
 }
 
@@ -49,9 +51,9 @@ function demoBackend() {
     '3485189A2F44': S('Baie mare', 2, 2710, 75),
     '3485189A33B8': S('Bucătărie', 3, 2310, 18),
     '3485189A41D0': S('Centrală termică', 0, 2890, 101),
-    'F412FA0C1188': { role: 'valve', loc: 'EV1 Baie mică', zone: 1, state: 'open', rssi: -52, configured: true, cfg_sync: true, ts: now - 12000 },
-    'F412FA0C22A0': { role: 'valve', loc: 'EV2 Bucătărie', zone: 3, state: 'open', rssi: -61, configured: true, cfg_sync: true, ts: now - 22000 },
-    'F412FA0C3390': { role: 'valve', loc: 'Robinet general', zone: 0, state: 'open', rssi: -66, configured: true, cfg_sync: true, ts: now - 8000 },
+    'F412FA0C1188': { role: 'valve', loc: 'EV1 Baie mică', zone: 1, state: 'open', fault: 'none', water_local: false, move_ms: 7200, rssi: -52, configured: true, cfg_sync: true, ts: now - 12000 },
+    'F412FA0C22A0': { role: 'valve', loc: 'EV2 Bucătărie', zone: 3, state: 'open', fault: 'none', water_local: false, move_ms: 7200, rssi: -61, configured: true, cfg_sync: true, ts: now - 22000 },
+    'F412FA0C3390': { role: 'valve', loc: 'Robinet general', zone: 0, state: 'open', fault: 'none', water_local: false, move_ms: 7200, rssi: -66, configured: true, cfg_sync: true, ts: now - 8000 },
   };
   state.config = {
     zones: { 1: 'Baie mică', 2: 'Baie mare', 3: 'Bucătărie', 4: 'Spălătorie' },
@@ -61,7 +63,28 @@ function demoBackend() {
     const target = n.role === 'sensor' ? 'sensors' : 'valves';
     state.config[target][m] = n.role === 'sensor' ? { loc: n.loc, zone: n.zone, threshold: 1500, interval: 120 } : { loc: n.loc, zone: n.zone };
   }
-  state.gateway = { ts: now - 20000, ip: '192.168.1.40', channel: 6, wifi_rssi: -48, nodes: 7, stream: true };
+  state.gateway = { ts: now - 20000, ip: '192.168.1.40', channel: 6, wifi_rssi: -48, nodes: 7, stream: true,
+    alarm: false, maint_state: 'idle',
+    maint_mday: 1, maint_hour: 2, maint_closed_s: 10, maint_msg: '' };
+  // istoric simulat: EV1 si robinetul general sunt stabile, EV2 incetineste in timp
+  const logs = {};
+  const mean = (a) => Math.round(a.reduce((x, y) => x + y, 0) / a.length);
+  const night = (back) => { const d = new Date(now); d.setDate(1); d.setMonth(d.getMonth() - back); d.setHours(2, 0, 20, 0); return d.getTime(); };
+  for (const [m, slow] of [['F412FA0C1188', 0.02], ['F412FA0C22A0', 0.42], ['F412FA0C3390', 0.05]]) {
+    const L = logs[m] = [];
+    for (let i = 0; i < 14; i++) for (const dir of ['close', 'open']) {
+      const ms = Math.round((dir === 'close' ? 3300 : 3150) * (1 + slow * Math.max(0, i - 4) / 9) + ((i * 37 + (dir === 'open' ? 19 : 0)) % 60));
+      L.push({ dir, ms, ok: true, full: true, test: true, retries: slow > 0.3 && dir === 'open' && i === 12 ? 1 : 0, ts: night(13 - i) + (dir === 'open' ? 15000 : 0) });
+    }
+    const of = (d) => L.filter((x) => x.dir === d && !x.retries).map((x) => x.ms);
+    const st = { total: L.length, bad: L.slice(-8).filter((x) => x.retries).length, need: 5, n_open: 5, n_close: 5, test_ok: true, test_ts: L[L.length - 1].ts };
+    for (const d of ['open', 'close']) { const v = of(d); st['base_' + d] = mean(v.slice(0, 5)); st['avg_' + d] = mean(v.slice(-5)); st['last_' + d] = st['test_' + d] = v[v.length - 1]; }
+    const w = Math.max(st.avg_open / st.base_open, st.avg_close / st.base_close) - 1;
+    st.level = w >= 0.5 ? 2 : w >= 0.25 ? 1 : 0;
+    Object.assign(state.nodes[m], { stats: st, move_ms: st.last_open });
+  }
+  state.gateway.maint_last = night(0); state.gateway.maint_next = night(-1);
+  state.gateway.maint_msg = `Test trecut ${new Date(night(0)).toLocaleString('ro-RO', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '')}: 3 valva/e`;
   let evId = 0;
   const ev = (o) => { state.events['e' + (++evId)] = { ts: Date.now(), ...o }; };
   ev({ type: 'valve_opened', loc: 'EV1 Baie mică', zone: 1, ts: now - 86400000 });
@@ -71,10 +94,34 @@ function demoBackend() {
   const moveValves = (z, target) => {
     for (const [, v] of valvesOfZone(z)) {
       if (v.state === target) continue;
+      if (target === 'open' && v.water_local) continue;      // valva refuza singura
       v.state = 'moving';
-      setTimeout(() => { v.state = target; v.ts = Date.now(); ev({ type: target === 'closed' ? 'valve_closed' : 'valve_opened', loc: v.loc, zone: v.zone }); render(); }, 2500);
+      setTimeout(() => {
+        v.state = target; v.fault = 'none'; v.ts = Date.now(); ev({ type: target === 'closed' ? 'valve_closed' : 'valve_opened', loc: v.loc, zone: v.zone });
+        if (state.gateway.alarm && !zoneWet(0) && !localWet() && valvesOfZone(0).every(([, x]) => x.state === 'open')) state.gateway.alarm = false;
+        render();
+      }, 2500);
     }
   };
+  // test simulat (timpi scurtati: 3 s inchidere, 4 s inchis, 3 s deschidere)
+  const demoMaint = () => {
+    const g = state.gateway;
+    if (g.maint_state !== 'idle') { toast('Testul este deja în curs'); return; }
+    if (zoneWet(0) || localWet()) { toast('Refuzat: alarmă de inundație activă'); return; }
+    const vs = valvesOfZone(0).map(([, v]) => v).filter((v) => v.state === 'open');
+    ev({ type: 'maint_start', loc: 'Valve', msg: `${vs.length} valvă/e se închid 10 s` });
+    g.maint_state = 'closing'; vs.forEach((v) => (v.state = 'moving')); render();
+    setTimeout(() => { g.maint_state = 'closed'; vs.forEach((v) => (v.state = 'closed')); render(); }, 3000);
+    setTimeout(() => { g.maint_state = 'opening'; vs.forEach((v) => (v.state = 'moving')); render(); }, 7000);
+    setTimeout(() => {
+      g.maint_state = 'idle'; vs.forEach((v) => (v.state = 'open'));
+      g.maint_last = Date.now();
+      for (const v of vs) if (v.stats) { v.stats.total += 2; v.stats.test_ok = true; v.stats.test_ts = Date.now(); }
+      g.maint_msg = `Test trecut ${new Date().toLocaleString('ro-RO', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }).replace(',', '')}: ${vs.length} valva/e`;
+      ev({ type: 'maint_done', loc: 'Valve', msg: g.maint_msg }); render();
+    }, 10000);
+  };
+  const localWet = () => valvesOfZone(0).some(([, v]) => v.water_local);
   const zoneWet = (z) => Object.values(state.nodes).some((n) => n.role === 'sensor' && n.water && (z === 0 || n.zone === 0 || n.zone === z));
 
   // heartbeats simulati
@@ -104,19 +151,34 @@ function demoBackend() {
       render();
     },
     async cmd(zone, action, force = false) {
+      if (zone === 'maint') { demoMaint(); return; }
       let msg;
       const cnt = valvesOfZone(zone).length;
       if (!cnt) msg = 'Nicio valvă configurată în zonă';
       else if (action === 'open' && zoneWet(zone) && !force) msg = 'Refuzat: un senzor din zonă încă detectează apă';
+      else if (action === 'open' && valvesOfZone(zone).every(([, v]) => v.water_local)) msg = 'Refuzat de valvă: apă la sonda ei locală';
       else { moveValves(zone, action === 'close' ? 'closed' : 'open'); msg = `Comandă de ${action === 'close' ? 'închidere' : 'deschidere'} trimisă la ${cnt} valvă/e`; }
       setTimeout(() => { state.cmdResult[zone] = { msg, ts: Date.now() }; render(); }, 700);
     },
+    log: async (mac) => logs[mac] || [],
+    async resetStats(mac) { const n = state.nodes[mac]; if (n?.stats) n.stats = { total: n.stats.total, need: 5, level: 0, bad: 0, n_open: 0, n_close: 0 }; render(); toast('Statistica a fost resetată'); },
     demo(what) {
       if (what === 'flood') {
         const n = state.nodes['3485189A1C20']; n.water = 1; n.water_mV = 2950; n.reason = 'water'; n.ts = Date.now();
-        ev({ type: 'flood', loc: n.loc, zone: n.zone }); moveValves(n.zone, 'closed');
+        ev({ type: 'flood', loc: n.loc, zone: n.zone }); moveValves(n.zone, 'closed'); state.gateway.alarm = true;
       } else if (what === 'dry') {
         for (const n of Object.values(state.nodes)) if (n.role === 'sensor' && n.water) { n.water = 0; n.water_mV = 10; ev({ type: 'dry', loc: n.loc, zone: n.zone }); }
+        for (const [, v] of valvesOfZone(0)) if (v.water_local) { v.water_local = false; ev({ type: 'local_dry', loc: v.loc, zone: v.zone }); }
+      } else if (what === 'fault') {
+        const v = state.nodes['F412FA0C1188']; v.state = 'error'; v.fault = 'timeout'; v.move_ms = 25000; v.ts = Date.now();
+        ev({ type: 'valve_fault', loc: v.loc, zone: v.zone, fault: v.fault });
+      } else if (what === 'local') {
+        const v = state.nodes['F412FA0C22A0'];
+        if (!v.water_local) {
+          v.water_local = true; v.ts = Date.now(); state.gateway.alarm = true;
+          ev({ type: 'local_water', loc: v.loc, zone: v.zone });
+          if (v.state !== 'closed') { v.state = 'moving'; setTimeout(() => { v.state = 'closed'; v.fault = 'none'; v.ts = Date.now(); ev({ type: 'valve_closed', loc: v.loc, zone: v.zone }); render(); }, 2500); }
+        }
       } else if (what === 'new') {
         state.nodes['3485189A5E7C'] = { role: 'sensor', loc: '', zone: 0, water: 0, water_mV: 8, bat_mV: 3120, bat_pct: 100, rssi: -63, interval: 120, threshold: 1500, configured: false, cfg_sync: false, ts: Date.now() };
       }
@@ -150,7 +212,21 @@ function isOffline(n) {
 const fmtMac = (m) => m.match(/.{2}/g).join(':');
 const byteLen = (s) => new TextEncoder().encode(s).length;
 const VSTATE = { open: 'Deschisă', closed: 'Închisă', moving: 'Se mișcă…', error: 'Eroare', unknown: 'Necunoscut' };
-const EVTXT = { flood: 'Apă detectată', dry: 'Senzor uscat', lowbat: 'Baterie descărcată', valve_closed: 'Valvă închisă', valve_opened: 'Valvă deschisă' };
+const FAULT = { timeout: 'cursa nu a fost confirmată la timp (motor, alimentare sau feedback)', conflict: 'conflict între semnalele de feedback', unknown: 'avarie necunoscută' };
+const faultText = (v) => (v.fault && v.fault !== 'none' ? FAULT[v.fault] || FAULT.unknown : v.state === 'error' ? FAULT.unknown : '');
+const EVTXT = { valve_fault: 'Avarie valvă', local_water: 'Apă la sonda valvei', local_dry: 'Sonda valvei uscată', flood: 'Apă detectată', dry: 'Senzor uscat', lowbat: 'Baterie descărcată', valve_closed: 'Valvă închisă', valve_opened: 'Valvă deschisă',
+  valve_wear: 'Uzură valvă', maint_start: 'Test valve pornit', maint_done: 'Test valve', maint_fail: 'Test valve, problemă' };
+const fmtDay = (ts) => ts ? new Date(ts).toLocaleString('ro-RO', { day: '2-digit', month: 'short', hour: '2-digit', minute: '2-digit' }) : '—';
+
+// statistica de uzura: praguri calculate in gateway, aici doar afisare
+const WEAR = [['stare bună', 'ok'], ['de urmărit', 'warn'], ['de verificat', 'bad']];
+const sec = (ms) => (ms ? (ms / 1000).toFixed(2).replace('.', ',') + ' s' : '—');
+const calibrating = (s) => Math.min(s.n_open || 0, s.n_close || 0) < (s.need || 5);
+const deltaPct = (s, d) => ((s['n_' + d] || 0) >= (s.need || 5) && s['base_' + d] ? Math.round((s['avg_' + d] / s['base_' + d] - 1) * 100) : null);
+const fmtDelta = (p) => (p == null ? 'în calibrare' : `${p > 0 ? '+' : p < 0 ? '−' : ''}${Math.abs(p)}%`);
+const wearText = (s) => (s.level ? WEAR[s.level][0] : calibrating(s) ? `calibrare ${Math.min(s.n_open || 0, s.n_close || 0)}/${s.need || 5}` : WEAR[0][0]);
+const fmtFull = (ts) => (ts ? new Date(ts).toLocaleString('ro-RO', { day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit' }) : 'oră necunoscută');
+const testText = (s) => (s?.test_ok == null ? 'nefăcut încă' : `${s.test_ok ? 'trecut' : 'PICAT'} · ${fmtFull(s.test_ts)}`);
 
 function toast(msg) {
   const t = $('#toast'); t.textContent = msg; t.hidden = false;
@@ -169,6 +245,7 @@ function render() {
 
   // banner
   const wet = sensors.filter(([, n]) => n.water);
+  const localWet = valves.filter(([, v]) => v.water_local);
   const warns = [];
   if (gwOff) warns.push('Gateway-ul nu a mai raportat de peste 3 minute.');
   else if (state.gateway?.stream === false) warns.push('Gateway-ul nu are streaming activ: comenzile pot întârzia până la 3 s.');
@@ -179,13 +256,19 @@ function render() {
   }
   for (const [m, v] of valves) {
     if (isOffline(v)) warns.push(`${v.loc || fmtMac(m)}: valva nu mai răspunde.`);
-    if (v.state === 'error') warns.push(`${v.loc || fmtMac(m)}: eroare valvă.`);
+    if (faultText(v)) warns.push(`${v.loc || fmtMac(m)}: avarie valvă, ${faultText(v)}.`);
   }
+  for (const [m, v] of valves) if (v.stats?.level) warns.push(`${v.loc || fmtMac(m)}: valvă ${WEAR[v.stats.level][0]}, vezi Statistică.`);
+  if (!wet.length && !localWet.length && state.gateway?.alarm) warns.push('Alarmă memorată (LED roșu): redeschide valvele pentru resetare.');
   const b = $('#banner');
-  if (wet.length) {
+  if (wet.length || localWet.length) {
     b.className = 'banner alarm';
-    b.innerHTML = `<strong>INUNDAȚIE: ${wet.map(([, n]) => esc(n.loc || 'senzor nou')).join(', ')}</strong>
-      <span>${wet.map(([, n]) => n.no_valve ? `${esc(zoneName(n.zone))}: nicio valvă în zonă!` : `Valvele din ${esc(zoneName(n.zone))} au primit comanda de închidere.`).join(' ')}</span>`;
+    const where = [...wet.map(([, n]) => n.loc || 'senzor nou'), ...localWet.map(([, v]) => `${v.loc || 'valvă nouă'} (sonda valvei)`)];
+    const info = [
+      ...wet.map(([, n]) => (n.no_valve ? `${zoneName(n.zone)}: nicio valvă în zonă!` : `Valvele din ${zoneName(n.zone)} au primit comanda de închidere.`)),
+      ...localWet.map(([, v]) => `${v.loc || 'Valva'}: ${isOffline(v) ? 'valva nu mai răspunde, verifică la fața locului!' : faultText(v) ? `NU s-a închis: ${faultText(v)}!` : v.state === 'closed' ? 'valva este închisă.' : 'valva se închide.'}`),
+    ];
+    b.innerHTML = `<strong>INUNDAȚIE: ${where.map(esc).join(', ')}</strong><span>${info.map(esc).join(' ')}</span>`;
   } else if (warns.length) {
     b.className = 'banner warn';
     b.innerHTML = `<strong>Atenție</strong><ul>${warns.slice(0, 6).map((w) => `<li>${esc(w)}</li>`).join('')}</ul>`;
@@ -215,27 +298,44 @@ function render() {
   $('#valves').innerHTML = valves.length ? valves.map(([m, v]) => {
     const st = isOffline(v) ? 'unknown' : v.state || 'unknown';
     const pc = { open: 'open', closed: 'closed', moving: 'moving', error: 'error' }[st] || 'off';
-    return `<article class="card valve-row">
-      <div><div class="card-title">${esc(v.loc || 'Valvă nouă')}</div><div class="card-sub">${esc(zoneLabel(v.zone))} · ${ago(v.ts)} · ${v.rssi ?? '—'} dBm</div></div>
+    const ft = faultText(v);
+    const details = `<div class="card-sub">${v.water_local == null ? '' : `Sondă locală: <b class="${v.water_local ? 'txt-alarm' : ''}">${v.water_local ? 'APĂ' : 'uscată'}</b>`}${v.move_ms && !v.stats ? ` · ultima cursă ${(v.move_ms / 1000).toFixed(1).replace('.', ',')} s` : ''}</div>${v.stats ? `<div class="card-sub">Închidere <b>${sec(v.stats.last_close)}</b> · Deschidere <b>${sec(v.stats.last_open)}</b> · <span class="wear ${WEAR[v.stats.level || 0][1]}">${wearText(v.stats)}</span></div>
+      <div class="card-sub">Test: <b class="${v.stats.test_ok === false ? 'txt-alarm' : ''}">${testText(v.stats)}</b></div>` : ''}`;
+    return `<article class="card valve-row ${v.water_local ? 'wet' : ''}">
+      <div><div class="card-title">${esc(v.loc || 'Valvă nouă')}</div><div class="card-sub">${esc(zoneLabel(v.zone))} · ${ago(v.ts)} · ${v.rssi ?? '—'} dBm</div>${details}</div>
       <span class="pill ${pc}">${VSTATE[st]}</span>
       <div class="card-actions">
         <button class="btn sm danger" data-cmd="close" data-zone="${v.zone}" type="button">${+v.zone === 0 ? 'Închide tot' : 'Închide zona'}</button>
         <button class="btn sm" data-cmd="open" data-zone="${v.zone}" type="button">${+v.zone === 0 ? 'Deschide tot' : 'Deschide zona'}</button>
+        ${v.stats ? `<button class="btn sm ghost" data-stats="${m}" type="button">Statistică</button>` : ''}
         <button class="btn sm ghost" data-edit="valve" data-mac="${m}" type="button">Configurează</button>
       </div>
+      ${ft ? `<div class="sync txt-alarm" style="grid-column:1/-1">Avarie: ${esc(ft)}.</div>` : ''}
       ${!v.configured ? '<div class="sync" style="grid-column:1/-1">Neconfigurată: setează numele și zona.</div>' : !v.cfg_sync ? '<div class="sync" style="grid-column:1/-1">Configurare în curs de sincronizare…</div>' : ''}
     </article>`;
   }).join('') : '<div class="empty">Nicio electrovalvă detectată.</div>';
 
+  // test lunar valve
+  const g = state.gateway || {};
+  const MST = { idle: '', closing: 'Valvele se închid…', closed: 'Valve închise pentru test', opening: 'Valvele se redeschid…' };
+  const running = g.maint_state && g.maint_state !== 'idle';
+  $('#maint').innerHTML = valves.length ? `<article class="card valve-row">
+      <div><div class="card-title">Test lunar valve</div>
+      <div class="card-sub">${running ? esc(MST[g.maint_state] || '') : `Pe ${g.maint_mday || 1} ale lunii, la ${String(g.maint_hour ?? 2).padStart(2, '0')}:00, închise ${g.maint_closed_s || 10} s · următorul: ${fmtDay(g.maint_next)}`}</div>
+      ${g.maint_msg && !running ? `<div class="card-sub">${esc(g.maint_msg)}</div>` : ''}</div>
+      <span class="pill ${running ? 'moving' : 'open'}">${running ? 'În curs' : 'Programat'}</span>
+      <div class="card-actions"><button class="btn sm ghost" data-maint="1" type="button" ${running ? 'disabled' : ''}>Testează acum</button></div>
+    </article>` : '';
+
   // events
   const evs = Object.values(state.events || {}).sort((a, b) => (b.ts || 0) - (a.ts || 0)).slice(0, 60);
-  $('#events').innerHTML = evs.length ? evs.map((e) => `<li><span class="ev-ico ev-${esc(e.type)}"></span><span>${EVTXT[e.type] || esc(e.type)}: <b>${esc(e.loc || e.mac || '')}</b>${e.bat_pct != null && e.type === 'lowbat' ? ` (${e.bat_pct}%)` : ''}</span><time>${ago(e.ts)} · ${esc(zoneLabel(e.zone ?? 0))}</time></li>`).join('') : '<li class="muted">Niciun eveniment.</li>';
+  $('#events').innerHTML = evs.length ? evs.map((e) => `<li><span class="ev-ico ev-${esc(e.type)}"></span><span>${String(e.type).startsWith('maint') ? `${EVTXT[e.type] || esc(e.type)}${e.msg ? `: ${esc(e.msg)}` : ''}` : `${EVTXT[e.type] || esc(e.type)}: <b>${esc(e.loc || e.mac || '')}</b>`}${e.bat_pct != null && e.type === 'lowbat' ? ` (${e.bat_pct}%)` : ''}${e.type === 'valve_fault' ? `, ${esc(FAULT[e.fault] || FAULT.unknown)}` : ''}${e.type === 'valve_wear' ? `, ${WEAR[e.level]?.[0] || ''}` : ''}</span><time>${ago(e.ts)} · ${esc(zoneLabel(e.zone ?? 0))}</time></li>`).join('') : '<li class="muted">Niciun eveniment.</li>';
 
   // rezultate comenzi
   for (const r of Object.values(state.cmdResult || {})) if (r?.ts > lastResultTs) { lastResultTs = r.ts; toast(r.msg); }
 
   // alerta noua
-  const nowWet = new Set(wet.map(([m]) => m));
+  const nowWet = new Set([...wet, ...localWet].map(([m]) => m));
   for (const m of nowWet) if (!prevWet.has(m)) alarm(state.nodes[m]);
   prevWet = nowWet;
 }
@@ -250,7 +350,7 @@ function alarm(n) {
   if ('Notification' in window && Notification.permission === 'granted') {
     let sw = null; try { sw = navigator.serviceWorker; } catch {}
     if (!sw) { try { new Notification('INUNDAȚIE', { body: n.loc }); } catch {} return; }
-    sw.ready.then((r) => r.showNotification('INUNDAȚIE', { body: `Apă detectată: ${n.loc || 'senzor'} (${zoneName(n.zone)})`, tag: 'flood', requireInteraction: true, icon: 'icon-192.png' }))
+    sw.ready.then((r) => r.showNotification('INUNDAȚIE', { body: `Apă detectată: ${n.loc || (n.role === 'valve' ? 'sonda valvei' : 'senzor')} (${zoneName(n.zone)})`, tag: 'flood', requireInteraction: true, icon: 'icon-192.png' }))
       .catch(() => new Notification('INUNDAȚIE', { body: n.loc }));
   }
 }
@@ -303,6 +403,49 @@ function openEdit(kind, mac) {
   dlg.showModal();
 }
 
+// grafic: durata fiecarei curse in timp; punctat = referinta
+function strokeChart(log, s, dir) {
+  const L = log.filter((x) => x.dir === dir).sort((a, b) => a.ts - b.ts).slice(-30);
+  if (!L.length) return '<p class="hint">Nicio cursă înregistrată încă.</p>';
+  const W = 400, H = 120, l = 34, r = 8, t = 8, b = 20, base = s['base_' + dir] || 0;
+  const good = L.filter((x) => x.ok), vals = [...good.map((x) => x.ms), ...(base ? [base] : [])];
+  const top = Math.max(1000, ...vals) * 1.15;
+  const x = (i) => (L.length === 1 ? (l + W - r) / 2 : l + 4 + i * (W - l - r - 8) / (L.length - 1));
+  const y = (v) => t + (H - t - b) * (1 - Math.min(v, top) / top);
+  const step = top > 6000 ? 2 : 1; let grid = '';
+  for (let v = 0; v * 1000 <= top; v += step) grid += `<line x1="${l}" x2="${W - r}" y1="${y(v * 1000)}" y2="${y(v * 1000)}" class="ch-grid"/><text x="${l - 6}" y="${y(v * 1000) + 4}" text-anchor="end">${v} s</text>`;
+  const normal = L.map((e, i) => [e, i]).filter(([e]) => e.ok && e.full && !e.retries);
+  const line = normal.map(([e, i]) => `${x(i)},${y(e.ms)}`).join(' ');
+  const dots = L.map((e, i) => `<circle cx="${x(i)}" cy="${y(e.ok ? e.ms : top)}" r="3.5" class="${!e.ok ? 'ch-bad' : e.retries ? 'ch-warn' : e.full ? 'ch-dot' : 'ch-part'}"><title>${fmtFull(e.ts)}: ${sec(e.ms)}${!e.ok ? ', avarie' : e.retries ? `, ${e.retries} reîncercări` : e.full ? '' : ', cursă parțială'}${e.test ? ', test' : ''}</title></circle>`).join('');
+  const day = (ts) => new Date(ts).toLocaleDateString('ro-RO', { day: '2-digit', month: 'short', year: '2-digit' });
+  return `<svg class="chart" viewBox="0 0 ${W} ${H}" role="img" aria-label="Durata curselor de ${dir === 'close' ? 'închidere' : 'deschidere'}">${grid}${base ? `<line x1="${l}" x2="${W - r}" y1="${y(base)}" y2="${y(base)}" class="ch-base"/>` : ''}<polyline points="${line}" class="ch-line"/>${dots}<text x="${l}" y="${H - 4}">${day(L[0].ts)}</text>${L.length > 1 ? `<text x="${W - r}" y="${H - 4}" text-anchor="end">${day(L[L.length - 1].ts)}</text>` : ''}</svg>`;
+}
+
+async function openStats(mac) {
+  const v = state.nodes[mac] || {}, s = v.stats || {};
+  const row = (d, name) => `<tr><th>${name}</th><td>${sec(s['base_' + d])}</td><td>${sec(s['avg_' + d])}</td><td>${fmtDelta(deltaPct(s, d))}</td></tr>`;
+  form.innerHTML = `<h3>${esc(v.loc || 'Valvă')}: statistică</h3>
+    <div><span class="wear ${WEAR[s.level || 0][1]}">${wearText(s)}</span> <span class="card-sub">· ${s.total || 0} curse în total · ${s.bad || 0} cu blocaj sau avarie din ultimele 8</span></div>
+    <table class="stats"><thead><tr><th></th><th>La început</th><th>Acum</th><th>Diferență</th></tr></thead><tbody>${row('close', 'Închidere')}${row('open', 'Deschidere')}</tbody></table>
+    <div class="card-sub">Ultimul test: <b>${testText(s)}</b></div>
+    <div id="stCharts"><p class="hint">Se încarcă istoricul…</p></div>
+    <span class="hint">„La început” este media primelor ${s.need || 5} curse, „Acum” media ultimelor ${s.need || 5}. Linia punctată este valoarea de la început; portocaliu = deblocare, roșu = avarie, gri = cursă parțială.</span>
+    <div class="dlg-actions"><button class="btn ghost left" type="button" data-act="reset">Resetează (valvă nouă)</button><button class="btn primary" type="button" data-act="cancel">Gata</button></div>`;
+  form.onsubmit = (e) => e.preventDefault();
+  form.querySelector('[data-act=cancel]').onclick = () => dlg.close();
+  form.querySelector('[data-act=reset]').onclick = (e) => {
+    const b = e.currentTarget;
+    if (!b.dataset.sure) { b.dataset.sure = '1'; b.textContent = 'Sigur? Apasă din nou'; b.classList.add('danger'); return; }
+    backend.resetStats(mac); dlg.close();
+  };
+  const box = form.querySelector('#stCharts');
+  dlg.showModal();
+  try {
+    const log = await backend.log(mac);
+    box.innerHTML = `<h4>Închidere</h4>${strokeChart(log, s, 'close')}<h4>Deschidere</h4>${strokeChart(log, s, 'open')}`;
+  } catch { box.innerHTML = '<p class="err">Istoricul nu poate fi citit. Publică noile reguli Firebase (database.rules.json).</p>'; }
+}
+
 function openZones() {
   let rows = '';
   for (let z = 1; z <= ZONE_COUNT; z++) rows += `<label>Zona ${z} <input name="z${z}" maxlength="30" value="${esc(state.config?.zones?.[z] || '')}" placeholder="ex. Baie mică"></label>`;
@@ -333,6 +476,8 @@ function confirmForceOpen(zone) {
 document.addEventListener('click', (e) => {
   const t = e.target.closest('button'); if (!t) return;
   if (t.dataset.edit) openEdit(t.dataset.edit, t.dataset.mac);
+  else if (t.dataset.stats) openStats(t.dataset.stats);
+  else if (t.dataset.maint) { backend.cmd('maint', 'start'); toast('Test pornit…'); }
   else if (t.dataset.cmd) {
     const z = +t.dataset.zone;
     const wet = Object.values(state.nodes).some((n) => n.role === 'sensor' && n.water && (z === 0 || n.zone === 0 || n.zone === z));
