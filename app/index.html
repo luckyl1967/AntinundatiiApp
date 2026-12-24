@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="ro">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>Anti-inundație</title>
+  <meta name="theme-color" content="#14324a">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon-192.png">
+  <link rel="preconnect" href="https://api.fontshare.com">
+  <link href="https://api.fontshare.com/v2/css?f[]=general-sans@400,500,600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="login" class="login" hidden>
+    <form id="loginForm" class="login-card">
+      <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3c-5 7-9 11.5-9 16a9 9 0 0 0 18 0c0-4.5-4-9-9-16Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M11 21h10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+      <h1>Anti-inundație</h1>
+      <p class="muted">Autentifică-te cu contul Firebase.</p>
+      <label>Email <input type="email" name="email" autocomplete="username" required></label>
+      <label>Parolă <input type="password" name="password" autocomplete="current-password" required></label>
+      <p id="loginErr" class="err" role="alert"></p>
+      <button class="btn primary" type="submit">Intră</button>
+    </form>
+  </div>
+
+  <div id="main" hidden>
+    <header class="topbar">
+      <div class="brand">
+        <svg class="logo" viewBox="0 0 32 32" aria-hidden="true"><path d="M16 3c-5 7-9 11.5-9 16a9 9 0 0 0 18 0c0-4.5-4-9-9-16Z" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round"/><path d="M11 21h10" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>
+        <span>Anti-inundație</span>
+        <span id="demoBadge" class="badge demo" hidden>DEMO</span>
+      </div>
+      <div class="top-actions">
+        <span id="gwStatus" class="gw"></span>
+        <button id="btnNotif" class="btn ghost sm" type="button">Notificări</button>
+        <button id="btnZones" class="btn ghost sm" type="button">Zone</button>
+        <button id="btnLogout" class="btn ghost sm" type="button">Ieșire</button>
+      </div>
+    </header>
+
+    <main class="wrap">
+      <section id="banner" class="banner" aria-live="assertive"></section>
+
+      <section id="demoTools" class="demo-tools" hidden>
+        <span class="muted">Simulare:</span>
+        <button class="btn sm" data-demo="flood" type="button">Apă în Baie mică</button>
+        <button class="btn sm" data-demo="dry" type="button">Usucă toți senzorii</button>
+        <button class="btn sm" data-demo="local" type="button">Apă la sonda valvei</button>
+        <button class="btn sm" data-demo="fault" type="button">Avarie valvă</button>
+        <button class="btn sm" data-demo="new" type="button">Senzor nou detectat</button>
+      </section>
+
+      <div class="cols">
+        <section>
+          <h2>Senzori</h2>
+          <div id="sensors" class="grid"></div>
+        </section>
+        <section>
+          <h2>Electrovalve</h2>
+          <div id="valves" class="list"></div>
+          <div id="maint" class="list mt-s"></div>
+          <h2 class="mt">Istoric</h2>
+          <ol id="events" class="events"></ol>
+        </section>
+      </div>
+    </main>
+  </div>
+
+  <dialog id="dlg">
+    <form id="dlgForm" method="dialog"></form>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
