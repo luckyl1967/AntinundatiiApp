@@ -73,23 +73,6 @@
   </dialog>
   <div id="toast" class="toast" role="status" hidden></div>
 
-  <div id="loadErr" class="load-err" role="alert" hidden></div>
-  <script>
-    // daca aplicatia nu porneste, spune de ce (altfel ecranul ramane gol)
-    function loadFail(why) {
-      var e = document.getElementById('loadErr');
-      if (!document.getElementById('login').hidden || !document.getElementById('main').hidden) return;
-      e.hidden = false;
-      e.textContent = 'Aplicația nu a pornit. ' + why;
-    }
-    function checkConfig() {
-      fetch('firebase-config.js', { cache: 'no-store' }).then(function (r) {
-        loadFail(r.ok ? 'Verifică firebase-config.js (ghilimele, virgule) și conexiunea la internet.' : 'Lipsește fișierul firebase-config.js: pune-l lângă index.html.');
-      }).catch(function () { loadFail('Nu există conexiune la internet.'); });
-    }
-    window.addEventListener('unhandledrejection', checkConfig);
-    window.addEventListener('error', checkConfig);
-  </script>
-  <script type="module" src="app.js" onerror="checkConfig()"></script>
+  <script type="module" src="app.js"></script>
 </body>
 </html>

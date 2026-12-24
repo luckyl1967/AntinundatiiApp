@@ -1,13 +1,12 @@
-// COMPLETEAZA valorile dintre ghilimele, apoi salveaza.
-// Firebase Console -> Project settings -> General -> Your apps -> Config
-// Cat timp apiKey este gol (""), aplicatia porneste in MOD DEMO.
+// Firebase -> Project settings -> General -> "Your apps" -> Web app -> SDK config
+// Lasa apiKey gol ("") ca aplicatia sa ruleze in MOD DEMO (date simulate).
 export const FIREBASE_CONFIG = {
-  apiKey: "",        // aceeasi cu FB_API_KEY din secrets.h (gateway)
-  authDomain: "",    // ex. proiect.firebaseapp.com
-  databaseURL: "",   // aceeasi cu FB_DB_URL din secrets.h (gateway)
-  projectId: "",     // ex. proiect
-  appId: ""          // ex. 1:123456:web:abcdef
+  apiKey: "",
+  authDomain: "proiectul-tau.firebaseapp.com",
+  databaseURL: "https://proiectul-tau-default-rtdb.europe-west1.firebasedatabase.app",
+  projectId: "proiectul-tau",
+  appId: ""
 };
 
-// Numarul de zone afisate in aplicatie (1..N). Nu sterge linia.
+// Numarul de zone afisate in aplicatie (1..N). Zona 0 = general (toate valvele).
 export const ZONE_COUNT = 6;

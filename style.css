@@ -181,5 +181,3 @@ dialog::backdrop { background: rgba(20, 30, 40, .45); }
 .ch-line { fill: none; stroke: var(--water); stroke-width: 1.5; opacity: .5; }
 .ch-dot { fill: var(--water); } .ch-warn { fill: #c48a00; } .ch-bad { fill: var(--alarm); } .ch-part { fill: #a9adb0; }
 .ev-valve_wear { background: #c48a00; }
-
-.load-err { max-width: 34rem; margin: 20vh auto 0; padding: 1.25rem; border-radius: 12px; background: var(--alarm-soft); color: var(--alarm); }
