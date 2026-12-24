@@ -166,3 +166,18 @@ dialog::backdrop { background: rgba(20, 30, 40, .45); }
 
 .txt-alarm { color: var(--alarm); font-weight: 600; }
 .ev-valve_fault, .ev-local_water { background: var(--alarm); } .ev-local_dry { background: var(--ok); }
+
+/* statistica valve */
+.wear { font-weight: 600; font-size: var(--text-xs); }
+.wear.ok { color: var(--ok); } .wear.warn { color: var(--warn); } .wear.bad { color: var(--alarm); }
+.card-sub b { color: var(--ink); font-weight: 500; } .card-sub b.txt-alarm { color: var(--alarm); font-weight: 600; }
+.stats { width: 100%; border-collapse: collapse; font-size: var(--text-sm); font-variant-numeric: tabular-nums; }
+.stats th { font-weight: 500; text-align: left; } .stats td, .stats thead th + th { text-align: right; }
+.stats thead th { font-size: var(--text-xs); color: var(--muted); }
+.stats th, .stats td { padding: .35rem 0; border-bottom: 1px solid var(--line); }
+#stCharts h4 { margin: .2rem 0; font-size: var(--text-sm); font-weight: 600; }
+.chart { width: 100%; height: auto; display: block; } .chart text { font-size: 11px; fill: var(--muted); }
+.ch-grid { stroke: var(--line); } .ch-base { stroke: var(--muted); stroke-dasharray: 4 4; }
+.ch-line { fill: none; stroke: var(--water); stroke-width: 1.5; opacity: .5; }
+.ch-dot { fill: var(--water); } .ch-warn { fill: #c48a00; } .ch-bad { fill: var(--alarm); } .ch-part { fill: #a9adb0; }
+.ev-valve_wear { background: #c48a00; }
