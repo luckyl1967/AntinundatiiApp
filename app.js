@@ -5,6 +5,7 @@ const SDK = 'https://www.gstatic.com/firebasejs/10.12.2/';
 const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+const KINDS = { sensor: 'sensors', valve: 'valves', repeater: 'repeaters' };
 const state = { nodes: {}, config: {}, gateway: null, events: {}, cmdResult: {} };
 let backend;
 let prevWet = new Set();
@@ -34,8 +35,8 @@ async function firebaseBackend() {
     login: (e, p) => A.signInWithEmailAndPassword(auth, e, p),
     logout: () => A.signOut(auth),
     // dupa orice schimbare de configurare, anuntam gateway-ul instant prin stream (/cmd/cfg)
-    set: async (path, v) => { await D.set(D.ref(db, path), v); if (/^config\/(sensors|valves)\//.test(path)) await D.set(D.ref(db, 'cmd/cfg'), { action: 'reload', ts: D.serverTimestamp() }); },
-    remove: async (path) => { await D.remove(D.ref(db, path)); if (/^config\/(sensors|valves)\//.test(path)) await D.set(D.ref(db, 'cmd/cfg'), { action: 'reload', ts: D.serverTimestamp() }); },
+    set: async (path, v) => { await D.set(D.ref(db, path), v); if (/^config\/(sensors|valves|repeaters)\//.test(path)) await D.set(D.ref(db, 'cmd/cfg'), { action: 'reload', ts: D.serverTimestamp() }); },
+    remove: async (path) => { await D.remove(D.ref(db, path)); if (/^config\/(sensors|valves|repeaters)\//.test(path)) await D.set(D.ref(db, 'cmd/cfg'), { action: 'reload', ts: D.serverTimestamp() }); },
     cmd: (zone, action, force = false) => D.set(D.ref(db, 'cmd/' + zone), { action, force, ts: D.serverTimestamp() }),
     resetStats: (mac) => D.set(D.ref(db, 'cmd/stats'), { action: 'reset', mac, ts: D.serverTimestamp() }),
     log: async (mac) => Object.values((await D.get(D.query(D.ref(db, 'valve_log/' + mac), D.orderByKey(), D.limitToLast(60)))).val() || {}),
@@ -55,15 +56,17 @@ function demoBackend() {
     'F412FA0C22A0': { role: 'valve', loc: 'EV2 Bucătărie', zone: 3, state: 'open', fault: 'none', water_local: false, move_ms: 7200, rssi: -61, configured: true, cfg_sync: true, ts: now - 22000 },
     'F412FA0C3390': { role: 'valve', loc: 'Robinet general', zone: 0, state: 'open', fault: 'none', water_local: false, move_ms: 7200, rssi: -66, configured: true, cfg_sync: true, ts: now - 8000 },
   };
+  state.nodes['3485189A7710'] = { role: 'repeater', loc: 'Repetitor hol', zone: 0, rssi: -64, clients: 2, relayed: 1284, configured: true, cfg_sync: true, ts: now - 9000 };
+  for (const m of ['3485189A1C20', 'F412FA0C1188']) state.nodes[m].via = '3485189A7710';
   state.config = {
     zones: { 1: 'Baie mică', 2: 'Baie mare', 3: 'Bucătărie', 4: 'Spălătorie' },
-    sensors: {}, valves: {},
+    sensors: {}, valves: {}, repeaters: {},
   };
   for (const [m, n] of Object.entries(state.nodes)) {
-    const target = n.role === 'sensor' ? 'sensors' : 'valves';
+    const target = KINDS[n.role];
     state.config[target][m] = n.role === 'sensor' ? { loc: n.loc, zone: n.zone, threshold: 1500, interval: 120 } : { loc: n.loc, zone: n.zone };
   }
-  state.gateway = { ts: now - 20000, ip: '192.168.1.40', channel: 6, wifi_rssi: -48, nodes: 7, stream: true,
+  state.gateway = { ts: now - 20000, ip: '192.168.1.40', channel: 6, wifi_rssi: -48, nodes: 8, stream: true,
     alarm: false, maint_state: 'idle',
     maint_mday: 1, maint_hour: 2, maint_closed_s: 10, maint_msg: '' };
   // istoric simulat: EV1 si robinetul general sunt stabile, EV2 incetineste in timp
@@ -210,6 +213,7 @@ function isOffline(n) {
   return Date.now() - n.ts > limit;
 }
 const fmtMac = (m) => m.match(/.{2}/g).join(':');
+const viaName = (n) => (n.via ? `prin ${state.nodes[n.via]?.loc || 'repetitor'}` : '');
 const byteLen = (s) => new TextEncoder().encode(s).length;
 const VSTATE = { open: 'Deschisă', closed: 'Închisă', moving: 'Se mișcă…', error: 'Eroare', unknown: 'Necunoscut' };
 const FAULT = { timeout: 'cursa nu a fost confirmată la timp (motor, alimentare sau feedback)', conflict: 'conflict între semnalele de feedback', unknown: 'avarie necunoscută' };
@@ -238,6 +242,7 @@ function render() {
   const entries = Object.entries(state.nodes || {});
   const sensors = entries.filter(([, n]) => n.role === 'sensor').sort((a, b) => (b[1].water - a[1].water) || (a[1].zone - b[1].zone) || String(a[1].loc).localeCompare(b[1].loc));
   const valves = entries.filter(([, n]) => n.role === 'valve').sort((a, b) => a[1].zone - b[1].zone);
+  const reps = entries.filter(([, n]) => n.role === 'repeater');
   const gwOff = !state.gateway?.ts || Date.now() - state.gateway.ts > 180000;
 
   // gateway
@@ -258,6 +263,7 @@ function render() {
     if (isOffline(v)) warns.push(`${v.loc || fmtMac(m)}: valva nu mai răspunde.`);
     if (faultText(v)) warns.push(`${v.loc || fmtMac(m)}: avarie valvă, ${faultText(v)}.`);
   }
+  for (const [m, n] of reps) if (isOffline(n)) warns.push(`${n.loc || fmtMac(m)}: repetitorul nu mai răspunde.`);
   for (const [m, v] of valves) if (v.stats?.level) warns.push(`${v.loc || fmtMac(m)}: valvă ${WEAR[v.stats.level][0]}, vezi Statistică.`);
   if (!wet.length && !localWet.length && state.gateway?.alarm) warns.push('Alarmă memorată (LED roșu): redeschide valvele pentru resetare.');
   const b = $('#banner');
@@ -288,7 +294,7 @@ function render() {
     return `<article class="card ${cls}">
       <div class="card-head"><div><div class="card-title">${esc(n.loc || 'Senzor nou')}</div><div class="card-sub">${esc(zoneLabel(n.zone))}</div></div>${pill}</div>
       <div class="bat" title="${n.bat_mV || 0} mV"><span>Baterie</span><span class="bat-bar"><i class="${p <= 20 ? 'low' : p <= 40 ? 'mid' : ''}" style="width:${p}%"></i></span><b>${p}%</b></div>
-      <div class="meta"><span>Sondă</span><b>${n.water_mV ?? '—'} mV / prag ${n.threshold ?? 1500}</b><span>Ultimul raport</span><b>${ago(n.ts)}</b><span>Semnal</span><b>${n.rssi ?? '—'} dBm</b><span>MAC</span><b>${fmtMac(m)}</b></div>
+      <div class="meta"><span>Sondă</span><b>${n.water_mV ?? '—'} mV / prag ${n.threshold ?? 1500}</b><span>Ultimul raport</span><b>${ago(n.ts)}</b><span>Semnal</span><b>${n.rssi ?? '—'} dBm${n.via ? ` · ${esc(viaName(n))}` : ''}</b><span>MAC</span><b>${fmtMac(m)}</b></div>
       ${sync}
       <div class="card-actions"><button class="btn sm" data-edit="sensor" data-mac="${m}" type="button">Configurează</button></div>
     </article>`;
@@ -302,7 +308,7 @@ function render() {
     const details = `<div class="card-sub">${v.water_local == null ? '' : `Sondă locală: <b class="${v.water_local ? 'txt-alarm' : ''}">${v.water_local ? 'APĂ' : 'uscată'}</b>`}${v.move_ms && !v.stats ? ` · ultima cursă ${(v.move_ms / 1000).toFixed(1).replace('.', ',')} s` : ''}</div>${v.stats ? `<div class="card-sub">Închidere <b>${sec(v.stats.last_close)}</b> · Deschidere <b>${sec(v.stats.last_open)}</b> · <span class="wear ${WEAR[v.stats.level || 0][1]}">${wearText(v.stats)}</span></div>
       <div class="card-sub">Test: <b class="${v.stats.test_ok === false ? 'txt-alarm' : ''}">${testText(v.stats)}</b></div>` : ''}`;
     return `<article class="card valve-row ${v.water_local ? 'wet' : ''}">
-      <div><div class="card-title">${esc(v.loc || 'Valvă nouă')}</div><div class="card-sub">${esc(zoneLabel(v.zone))} · ${ago(v.ts)} · ${v.rssi ?? '—'} dBm</div>${details}</div>
+      <div><div class="card-title">${esc(v.loc || 'Valvă nouă')}</div><div class="card-sub">${esc(zoneLabel(v.zone))} · ${ago(v.ts)} · ${v.rssi ?? '—'} dBm${v.via ? ` · ${esc(viaName(v))}` : ''}</div>${details}</div>
       <span class="pill ${pc}">${VSTATE[st]}</span>
       <div class="card-actions">
         <button class="btn sm danger" data-cmd="close" data-zone="${v.zone}" type="button">${+v.zone === 0 ? 'Închide tot' : 'Închide zona'}</button>
@@ -314,6 +320,20 @@ function render() {
       ${!v.configured ? '<div class="sync" style="grid-column:1/-1">Neconfigurată: setează numele și zona.</div>' : !v.cfg_sync ? '<div class="sync" style="grid-column:1/-1">Configurare în curs de sincronizare…</div>' : ''}
     </article>`;
   }).join('') : '<div class="empty">Nicio electrovalvă detectată.</div>';
+
+  // repetitoare (sectiunea apare doar daca exista)
+  $('#repSec').hidden = !reps.length;
+  $('#reps').innerHTML = reps.map(([m, n]) => {
+    const off = isOffline(n), weak = !off && n.rssi < -80;
+    return `<article class="card valve-row">
+      <div><div class="card-title">${esc(n.loc || 'Repetitor nou')}</div>
+      <div class="card-sub">Semnal cu gateway-ul <b>${n.rssi ?? '—'} dBm</b> · ${ago(n.ts)}</div>
+      <div class="card-sub">${n.clients || 0} dispozitive în ultimele 10 min · ${n.relayed || 0} rapoarte duse</div></div>
+      <span class="pill ${off || weak ? 'off' : 'open'}">${off ? 'Offline' : weak ? 'Semnal slab' : 'Activ'}</span>
+      <div class="card-actions"><button class="btn sm ghost" data-edit="repeater" data-mac="${m}" type="button">Denumește</button></div>
+      ${weak ? '<div class="sync" style="grid-column:1/-1">Mută repetitorul mai aproape de gateway.</div>' : ''}
+    </article>`;
+  }).join('');
 
   // test lunar valve
   const g = state.gateway || {};
@@ -365,13 +385,13 @@ const zoneOptions = (sel, allowGeneral = true) => {
 
 function openEdit(kind, mac) {
   const n = state.nodes[mac] || {};
-  const c = state.config?.[kind === 'sensor' ? 'sensors' : 'valves']?.[mac] || {};
+  const c = state.config?.[KINDS[kind]]?.[mac] || {};
   const loc = c.loc ?? n.loc ?? '', zone = c.zone ?? n.zone ?? 0;
-  form.innerHTML = `<h3>${kind === 'sensor' ? 'Configurare senzor' : 'Configurare electrovalvă'}</h3>
+  form.innerHTML = `<h3>${{ sensor: 'Configurare senzor', valve: 'Configurare electrovalvă', repeater: 'Denumire repetitor' }[kind]}</h3>
     <div class="card-sub">MAC ${fmtMac(mac)}</div>
-    <label>${kind === 'sensor' ? 'Locație' : 'Nume'} <input name="loc" maxlength="23" required value="${esc(loc)}" placeholder="${kind === 'sensor' ? 'ex. Baie mică' : 'ex. EV1 Baie mică'}"><span class="hint">Max. 23 de caractere. Se scrie în memoria ESP-ului.</span></label>
-    <label>Zonă <select name="zone">${zoneOptions(zone)}</select>
-      <span class="hint">${kind === 'sensor' ? 'La apă se închid valvele din această zonă. Zona 0 închide toate valvele.' : 'Valva se închide când un senzor din această zonă (sau din zona 0) detectează apă.'}</span></label>
+    <label>${kind === 'sensor' ? 'Locație' : 'Nume'} <input name="loc" maxlength="23" required value="${esc(loc)}" placeholder="${{ sensor: 'ex. Baie mică', valve: 'ex. EV1 Baie mică', repeater: 'ex. Repetitor hol' }[kind]}"><span class="hint">Max. 23 de caractere.${kind === 'repeater' ? '' : ' Se scrie în memoria ESP-ului.'}</span></label>
+    ${kind === 'repeater' ? '' : `<label>Zonă <select name="zone">${zoneOptions(zone)}</select>
+      <span class="hint">${kind === 'sensor' ? 'La apă se închid valvele din această zonă. Zona 0 închide toate valvele.' : 'Valva se închide când un senzor din această zonă (sau din zona 0) detectează apă.'}</span></label>`}
     ${kind === 'sensor' ? `<div class="row2">
       <label>Prag sondă (mV) <input name="threshold" type="number" min="200" max="3000" step="50" value="${c.threshold ?? n.threshold ?? 1500}"></label>
       <label>Interval (s) <input name="interval" type="number" min="30" max="3600" step="10" value="${c.interval ?? n.interval ?? 120}"></label></div>
@@ -386,17 +406,17 @@ function openEdit(kind, mac) {
     e.preventDefault();
     const f = new FormData(form); const locV = String(f.get('loc')).trim();
     if (!locV || byteLen(locV) > 23) { $('#dlgErr').textContent = 'Numele trebuie să aibă între 1 și 23 de octeți (diacriticele ocupă câte 2).'; return; }
-    const v = { loc: locV, zone: +f.get('zone') };
+    const v = kind === 'repeater' ? { loc: locV } : { loc: locV, zone: +f.get('zone') };
     if (kind === 'sensor') {
       v.threshold = Math.min(3000, Math.max(200, +f.get('threshold') || 1500));
       v.interval = Math.min(3600, Math.max(30, +f.get('interval') || 120));
     }
-    try { await backend.set(`config/${kind === 'sensor' ? 'sensors' : 'valves'}/${mac}`, v); dlg.close(); toast('Salvat. Gateway-ul trimite configurarea la dispozitiv.'); }
+    try { await backend.set(`config/${KINDS[kind]}/${mac}`, v); dlg.close(); toast(kind === 'repeater' ? 'Salvat.' : 'Salvat. Gateway-ul trimite configurarea la dispozitiv.'); }
     catch (err) { $('#dlgErr').textContent = err.message; }
   };
   form.querySelector('[data-act=cancel]').onclick = () => dlg.close();
   form.querySelector('[data-act=delete]').onclick = async () => {
-    await backend.remove(`config/${kind === 'sensor' ? 'sensors' : 'valves'}/${mac}`);
+    await backend.remove(`config/${KINDS[kind]}/${mac}`);
     await backend.remove(`nodes/${mac}`);
     dlg.close(); toast('Dispozitiv șters. Reapare dacă mai transmite.');
   };
